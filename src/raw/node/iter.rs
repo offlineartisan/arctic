@@ -5,8 +5,6 @@ use core::marker::PhantomData;
 use core::num::NonZeroUsize;
 use core::ptr::NonNull;
 
-use fearless_simd::u16x16;
-
 use crate::raw::edge;
 use crate::raw::iter::Unbound;
 use crate::raw::node;
@@ -491,6 +489,15 @@ impl_key_iter!(KeyIter47, 63);
 
 impl KeyIter3 {
     #[inline]
+    pub(super) fn from_slice(entries: &[KeyIndex]) -> Self {
+        validate!(entries.len() <= 3);
+        let mut iter = Self::default();
+        iter.0.entries[..entries.len()].copy_from_slice(entries);
+        iter.0.tail = entries.len() as u8;
+        iter
+    }
+
+    #[inline]
     pub(super) fn sort(&mut self) {
         if self.0.tail <= 1 {
             return;
@@ -522,23 +529,6 @@ impl KeyIter3 {
         self.0.entries[0] = a;
         self.0.entries[1] = b;
         self.0.entries[2] = c;
-    }
-}
-
-impl KeyIter15 {
-    #[inline]
-    pub(super) fn sort(&mut self) {
-        let len = self.0.tail;
-
-        fearless_simd::dispatch!(*crate::raw::SIMD, simd => {
-            let ptr = NonNull::from(&mut *self).cast::<u16x16<_>>();
-            let unsorted = unsafe { ptr.read() };
-            let sorted = node::simd::sort_u16x16(simd, unsorted, len);
-            unsafe { ptr.write(sorted) };
-        });
-
-        self.0.head = 0;
-        self.0.tail = len;
     }
 }
 

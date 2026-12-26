@@ -136,13 +136,17 @@ unsafe impl header::Header for Atomic64<Header> {
         let len = header.len();
 
         let len = if lower.get() > u8::MIN || upper.get() < u8::MAX {
-            // TODO: SIMD/SWAR?
-            core::iter::zip(
-                &mut out.0.entries,
-                node::simd::iter_3(keys, len, lower, upper),
-            )
-            .map(|(out, r#in)| *out = r#in)
-            .count() as u8
+            let lo = lower.get();
+            let hi = upper.get();
+            let mut count = 0usize;
+            for idx in 0..len {
+                let key = (keys >> ((idx as u32) << 4)) as u8;
+                if key >= lo && key <= hi {
+                    out.0.entries[count] = node::KeyIndex { index: idx, key };
+                    count += 1;
+                }
+            }
+            count as u8
         } else {
             let iter = (keys << 8) | 0x0002_0001_0000;
             let ptr = NonNull::from(&mut *out).cast::<u64>();

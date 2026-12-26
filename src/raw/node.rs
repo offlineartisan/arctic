@@ -450,18 +450,37 @@ impl Ptr {
             },
             |node| {
                 let node = unsafe { node.as_ref() };
-                let mut iter = Box::new(KeyIter15::default());
-                node.keys(lower, upper, &mut iter);
-                if sort {
-                    iter.sort();
+                if lower.get() > u8::MIN || upper.get() < u8::MAX {
+                    let mut iter = KeyIter15::default();
+                    node.header.keys_with_sort(sort, lower, upper, &mut iter);
+                    let keys = if iter.0.tail <= 3 {
+                        KeyIter3::from_slice(&iter.0.entries[..iter.0.tail as usize]).into()
+                    } else {
+                        Box::new(iter).into()
+                    };
+                    (keys, node.edges())
+                } else {
+                    let mut iter = Box::new(KeyIter15::default());
+                    node.header.keys_with_sort(sort, lower, upper, &mut iter);
+                    (iter.into(), node.edges())
                 }
-                (iter.into(), node.edges())
             },
             |node| {
                 let node = unsafe { node.as_ref() };
-                let mut iter = Box::new(KeyIter47::default());
-                node.keys(lower, upper, &mut iter);
-                (iter.into(), node.edges())
+                if lower.get() > u8::MIN || upper.get() < u8::MAX {
+                    let mut iter = KeyIter47::default();
+                    node.keys(lower, upper, &mut iter);
+                    let keys = if iter.0.tail <= 3 {
+                        KeyIter3::from_slice(&iter.0.entries[..iter.0.tail as usize]).into()
+                    } else {
+                        Box::new(iter).into()
+                    };
+                    (keys, node.edges())
+                } else {
+                    let mut iter = Box::new(KeyIter47::default());
+                    node.keys(lower, upper, &mut iter);
+                    (iter.into(), node.edges())
+                }
             },
             |node| {
                 let node = unsafe { node.as_ref() };
@@ -495,26 +514,59 @@ impl Ptr {
                     let node = unsafe { node.as_ref() };
                     let mut iter = KeyIter3::default();
                     node.keys(lower, upper, &mut iter);
+                    let edges = node.edges();
+                    if iter.0.tail == 1 {
+                        let entry = iter.0.entries[0];
+                        return Ok((entry.key, NonNull::from(&edges[entry.index as usize])));
+                    }
                     if sort {
                         iter.sort();
                     }
-                    let edges = node.edges();
                     Err((iter.into(), edges))
                 },
                 |node| {
                     let node = unsafe { node.as_ref() };
-                    let mut iter = Box::new(KeyIter15::default());
-                    node.keys(lower, upper, &mut iter);
-                    if sort {
-                        iter.sort();
+                    let edges = node.edges();
+                    if lower.get() > u8::MIN || upper.get() < u8::MAX {
+                        let mut iter = KeyIter15::default();
+                        node.header.keys_with_sort(sort, lower, upper, &mut iter);
+                        if iter.0.tail == 1 {
+                            let entry = iter.0.entries[0];
+                            return Ok((entry.key, NonNull::from(&edges[entry.index as usize])));
+                        }
+                        let keys = if iter.0.tail <= 3 {
+                            KeyIter3::from_slice(&iter.0.entries[..iter.0.tail as usize]).into()
+                        } else {
+                            Box::new(iter).into()
+                        };
+                        Err((keys, edges))
+                    } else {
+                        let mut iter = Box::new(KeyIter15::default());
+                        node.header.keys_with_sort(sort, lower, upper, &mut iter);
+                        Err((iter.into(), edges))
                     }
-                    Err((iter.into(), node.edges()))
                 },
                 |node| {
                     let node = unsafe { node.as_ref() };
-                    let mut iter = Box::new(KeyIter47::default());
-                    node.keys(lower, upper, &mut iter);
-                    Err((iter.into(), node.edges()))
+                    let edges = node.edges();
+                    if lower.get() > u8::MIN || upper.get() < u8::MAX {
+                        let mut iter = KeyIter47::default();
+                        node.keys(lower, upper, &mut iter);
+                        if iter.0.tail == 1 {
+                            let entry = iter.0.entries[0];
+                            return Ok((entry.key, NonNull::from(&edges[entry.index as usize])));
+                        }
+                        let keys = if iter.0.tail <= 3 {
+                            KeyIter3::from_slice(&iter.0.entries[..iter.0.tail as usize]).into()
+                        } else {
+                            Box::new(iter).into()
+                        };
+                        Err((keys, edges))
+                    } else {
+                        let mut iter = Box::new(KeyIter47::default());
+                        node.keys(lower, upper, &mut iter);
+                        Err((iter.into(), edges))
+                    }
                 },
                 |node| {
                     let node = unsafe { node.as_ref() };

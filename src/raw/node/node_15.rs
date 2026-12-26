@@ -153,10 +153,7 @@ unsafe impl header::Header for Atomic128<Header> {
     }
 
     fn keys<L: node::Lower, U: node::Upper>(&self, lower: L, upper: U, iter: &mut KeyIter15) {
-        let header = self.load(Ordering::Relaxed);
-        fearless_simd::dispatch!(*crate::raw::SIMD, simd => {
-            header.keys_simd(simd, header.len(), lower, upper, iter);
-        })
+        self.keys_with_sort(false, lower, upper, iter);
     }
 
     fn min<L: node::Lower>(&self, lower: L) -> Option<node::KeyIndex> {
@@ -177,6 +174,28 @@ unsafe impl header::Header for Atomic128<Header> {
     #[inline]
     fn is_frozen(&self) -> bool {
         self.load(Ordering::Relaxed).is_frozen()
+    }
+}
+
+impl Atomic128<Header> {
+    #[inline]
+    pub(super) fn keys_with_sort<L: node::Lower, U: node::Upper>(
+        &self,
+        sort: bool,
+        lower: L,
+        upper: U,
+        iter: &mut KeyIter15,
+    ) {
+        let header = self.load(Ordering::Relaxed);
+        let len = header.len();
+        if len == 0 {
+            iter.0.head = 0;
+            iter.0.tail = 0;
+            return;
+        }
+        fearless_simd::dispatch!(*crate::raw::SIMD, simd => {
+            header.keys_simd(simd, len, sort, lower, upper, iter);
+        })
     }
 }
 
@@ -213,6 +232,7 @@ impl Header {
         &self,
         simd: S,
         len: u8,
+        sort: bool,
         lower: L,
         upper: U,
         out: &mut KeyIter15,
@@ -220,16 +240,25 @@ impl Header {
         let keys = u8x16::simd_from(simd, self.into_raw().to_le_bytes());
         let indices = u8x16::from_fn(simd, |index| index as u8);
 
-        let (iter, len) = if lower.get() > u8::MIN || upper.get() < u8::MAX {
+        let (mut iter, len) = if lower.get() > u8::MIN || upper.get() < u8::MAX {
             let mask_len = mask8x16::from_bitmask(simd, (1u64 << len) - 1);
             let mask_range = node::simd::mask_range(simd, keys, lower.get(), upper.get());
 
             let mask = mask_len & mask_range;
             let len = mask.to_bitmask().count_ones() as u8;
+            if len == 0 {
+                out.0.head = 0;
+                out.0.tail = 0;
+                return;
+            }
             (node::simd::compress_u8x16(simd, mask, indices, keys), len)
         } else {
             (node::simd::interleave(simd, indices, keys), len)
         };
+
+        if sort {
+            iter = node::simd::sort_u16x16(simd, iter, len);
+        }
 
         let ptr = NonNull::from(&mut *out).cast::<u16x16<S>>();
         unsafe { ptr.write(iter) };

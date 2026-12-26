@@ -202,9 +202,8 @@ unsafe impl header::Header for Header {
     ) {
         // NOTE: only writers need to ensure meta consistency
         let len = self.len();
-        let indices = self.indices();
         fearless_simd::dispatch!(*crate::raw::SIMD, simd => {
-            Header::keys_simd(simd, indices, len, lower, upper, iter);
+            self.keys_simd(simd, len, lower, upper, iter);
         })
     }
 
@@ -278,14 +277,10 @@ impl Header {
         self.meta.load(Ordering::Relaxed).len()
     }
 
-    pub(super) fn indices(&self) -> [u128; 16] {
-        core::array::from_fn(|i| self.indices[i].load(Ordering::Relaxed))
-    }
-
     #[inline(always)]
     fn keys_simd<S: Simd, L: node::Lower, U: node::Upper>(
+        &self,
         simd: S,
-        indices: [u128; 16],
         len: u8,
         lower: L,
         upper: U,
@@ -294,7 +289,7 @@ impl Header {
         validate!(len <= 0x7F, "AVX2 only supports signed byte comparison");
 
         let len_i8x16 = simd.splat_i8x16(len as i8);
-        let mut len = 0;
+        let mut out_len = 0u8;
 
         if lower.get() > u8::MIN || upper.get() < u8::MAX {
             let i = lower.get() / 16;
@@ -302,48 +297,61 @@ impl Header {
 
             let mut keys = u8x16::from_fn(simd, |index| index as u8 + 16 * i);
 
-            for chunk in indices[i as usize..=j as usize].iter().copied() {
-                let chunk = u8x16::simd_from(simd, chunk.to_le_bytes());
+            for raw in &self.indices[i as usize..=j as usize] {
+                let raw = raw.load(Ordering::Relaxed);
+                if raw != UNINIT {
+                    let chunk = u8x16::simd_from(simd, raw.to_le_bytes());
 
-                let mask_len = chunk.cast_signed().simd_lt(len_i8x16);
-                let mask_range = node::simd::mask_range(simd, keys, lower.get(), upper.get());
-                let mask = mask_len & mask_range;
+                    let mask_len = chunk.cast_signed().simd_lt(len_i8x16);
+                    let mask_range = node::simd::mask_range(simd, keys, lower.get(), upper.get());
+                    let mask = mask_len & mask_range;
+                    let count = mask.to_bitmask().count_ones() as u8;
 
-                let compressed = node::simd::compress_u8x16(simd, mask, chunk, keys);
+                    if count != 0 {
+                        let compressed = node::simd::compress_u8x16(simd, mask, chunk, keys);
 
-                let slice = unsafe {
-                    core::mem::transmute::<&mut [KeyIndex], &mut [u16]>(
-                        &mut out.0.entries[len as usize..][..16],
-                    )
-                };
+                        let slice = unsafe {
+                            core::mem::transmute::<&mut [KeyIndex], &mut [u16]>(
+                                &mut out.0.entries[out_len as usize..][..16],
+                            )
+                        };
 
-                compressed.store_slice(slice);
+                        compressed.store_slice(slice);
+                        out_len += count;
+                    }
+                }
                 keys += simd.splat_u8x16(16);
-                len += mask.to_bitmask().count_ones() as u8;
             }
         } else {
             let mut keys = u8x16::from_fn(simd, |index| index as u8);
 
-            for chunk in indices.iter().copied() {
-                let chunk = u8x16::simd_from(simd, chunk.to_le_bytes());
+            for raw in &self.indices {
+                let raw = raw.load(Ordering::Relaxed);
+                if raw != UNINIT {
+                    let chunk = u8x16::simd_from(simd, raw.to_le_bytes());
 
-                let mask_len = chunk.cast_signed().simd_lt(len_i8x16);
-                let compressed = node::simd::compress_u8x16(simd, mask_len, chunk, keys);
+                    let mask_len = chunk.cast_signed().simd_lt(len_i8x16);
+                    let count = mask_len.to_bitmask().count_ones() as u8;
 
-                let slice = unsafe {
-                    core::mem::transmute::<&mut [KeyIndex], &mut [u16]>(
-                        &mut out.0.entries[len as usize..][..16],
-                    )
-                };
+                    if count != 0 {
+                        let compressed = node::simd::compress_u8x16(simd, mask_len, chunk, keys);
 
-                compressed.store_slice(slice);
+                        let slice = unsafe {
+                            core::mem::transmute::<&mut [KeyIndex], &mut [u16]>(
+                                &mut out.0.entries[out_len as usize..][..16],
+                            )
+                        };
+
+                        compressed.store_slice(slice);
+                        out_len += count;
+                    }
+                }
                 keys += simd.splat_u8x16(16);
-                len += mask_len.to_bitmask().count_ones() as u8;
             }
         }
 
         out.0.head = 0;
-        out.0.tail = len;
+        out.0.tail = out_len;
     }
 }
 

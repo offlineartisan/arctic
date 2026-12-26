@@ -7,6 +7,7 @@ use fearless_simd::Bytes as _;
 use fearless_simd::Select;
 use fearless_simd::Simd;
 use fearless_simd::SimdBase as _;
+use fearless_simd::SimdFrom as _;
 use fearless_simd::SimdInto as _;
 use fearless_simd::SimdMask;
 use fearless_simd::mask8x16;
@@ -64,13 +65,23 @@ fn max_15_fallback<U: node::Upper>(keys: u128, len: u8, upper: U) -> Option<KeyI
 /// https://hal.inria.fr/hal-01512970v1/document
 #[inline(always)]
 pub(super) fn sort_u16x16<S: Simd>(simd: S, mut input: u16x16<S>, len: u8) -> u16x16<S> {
+    if len <= 1 {
+        return input;
+    }
+
     input = mask16x16::from_bitmask(simd, (1 << (len as u64)) - 1)
         .select(input, u16x16::splat(simd, 0xFF_FF));
 
     input = bitonic_step::<RECOMBINE_2, SELECT_2, _>(simd, input);
+    if len <= 2 {
+        return input;
+    }
 
     input = bitonic_step::<RECOMBINE_4, SELECT_4, _>(simd, input);
     input = bitonic_step::<SORT_2, SELECT_2, _>(simd, input);
+    if len <= 4 {
+        return input;
+    }
 
     input = bitonic_step::<RECOMBINE_8, SELECT_8, _>(simd, input);
     input = bitonic_step::<SORT_4, SELECT_4, _>(simd, input);
@@ -172,6 +183,17 @@ fn bitonic_step<const SWIZZLE: u64, const SELECT: u64, S: Simd>(
     mask16x16::from_bitmask(simd, SELECT).select(max, min)
 }
 
+const fn decode_table(pattern: u64) -> [u8; 32] {
+    let mut table = [0u8; 32];
+    let mut i = 0;
+    while i < 32 {
+        table[i] = decode(pattern, i as u8);
+        i += 1;
+    }
+    table
+}
+
+#[inline(always)]
 fn swizzle<const SWIZZLE: u64, const SWAP: bool, S: Simd>(simd: S, input: u16x16<S>) -> u16x16<S> {
     // Lane-crossing comparison requires different code path
     let swap = if SWAP {
@@ -182,10 +204,8 @@ fn swizzle<const SWIZZLE: u64, const SWAP: bool, S: Simd>(simd: S, input: u16x16
         input
     };
 
-    simd.swizzle_dyn_within_blocks_u16x16(
-        swap,
-        u8x32::from_fn(simd, |index| decode(SWIZZLE, index as u8)),
-    )
+    let indices = const { decode_table(SWIZZLE) };
+    simd.swizzle_dyn_within_blocks_u16x16(swap, u8x32::simd_from(simd, indices))
 }
 
 /// Compress and interleave bytes from `lo` and `hi` specified by `mask` into
